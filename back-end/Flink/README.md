@@ -2372,3 +2372,408 @@ dataStream.keyBy(...)
 ##### 3.2 水位线和窗口的工作原理
 
 在 Flink 中，窗口不是固定的，它随数据的到来而动态创建（左闭右开），可以将数据流切割成有限大小的多个桶（bucket），每个数据都会分发到对应的桶中，当到达窗口结束时间时，就对每个桶中收集的数据进行计算处理，并关闭对应的窗口
+
+
+
+##### 3.3 生成水位线
+
+ （1）生成策略
+
+在 Flink 中，`.assignTimestampsAndWatermarks()` 可以为流中的数据分配时间戳，并生成水位线来指示事件时间
+
+```java
+DataStream<Event> stream = env.addSource(new ClickSource());
+
+DataStream<Event> withTimestampsAndWatermarks = stream.assignTimestampsAndWatermarks([watermark strategy]);
+```
+
+WatermarkStrategy 源码
+
+```java
+public interface WatermarkStrategy<T> extends TimestampAssignerSupplier<T>, WatermarkGeneratorSupplier<T>{
+
+    // 从流中数据元素的某个字段中提取时间戳，并分配给元素（时间戳的分配是生成水位线的基础）
+    @Override
+    TimestampAssigner<T> createTimestampAssigner(TimestampAssignerSupplier.Context context);
+
+    // 负责按照既定的方式，基于时间戳生成水位线
+    @Override
+    WatermarkGenerator<T> createWatermarkGenerator(WatermarkGeneratorSupplier.Context context);
+}
+
+```
+
+
+
+（2）Flink 内置水位线
+
+有序流
+
+```java
+package com.sw.flinkwordcountdemo.watermarker;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.commons.lang3.time.DateFormatUtils;
+import org.apache.flink.api.common.eventtime.SerializableTimestampAssigner;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.streaming.api.datastream.DataStreamSource;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
+import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
+import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
+import org.apache.flink.util.Collector;
+
+/**
+ * @author：suaxi
+ * @date：2026/11/29 15:18
+ */
+public class MonoWatermarkDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStreamSource<User> data = env.fromElements(
+                new User("1001", "孙笑川", "001", 1L),
+                new User("1002", "刘波", "001", 2L),
+                new User("2001", "药水哥", "003", 3L),
+                new User("3001", "乌萨奇", "004", 4L),
+                new User("3002", "小八", "004", 5L)
+        );
+
+        // 1. 定义 watermark 策略
+        WatermarkStrategy<User> userWatermarkStrategy = WatermarkStrategy
+                // 升序 watermark
+                .<User>forMonotonousTimestamps()
+                // 指定时间戳分配器
+                .withTimestampAssigner(new SerializableTimestampAssigner<User>() {
+                    @Override
+                    public long extractTimestamp(User element, long recordTimestamp) {
+                        return element.getTimestamp() * 1000L;
+                    }
+                });
+
+        // 2. 指定 watermark 策略
+        SingleOutputStreamOperator<User> userSingleOutputStreamOperator = data.assignTimestampsAndWatermarks(userWatermarkStrategy);
+
+        userSingleOutputStreamOperator.keyBy(User::getClassNo)
+                .window(TumblingEventTimeWindows.of(Time.seconds(2)))
+                .process(new ProcessWindowFunction<User, Object, String, TimeWindow>() {
+                    @Override
+                    public void process(String s, ProcessWindowFunction<User, Object, String, TimeWindow>.Context context, Iterable<User> elements, Collector<Object> out) throws Exception {
+                        long count = elements.spliterator().estimateSize();
+                        String start = DateFormatUtils.format(context.window().getStart(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        String end = DateFormatUtils.format(context.window().getEnd(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        out.collect(String.format("%s窗口[%s - %s]包含%d条数据", s, start, end, count));
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 001窗口[1970-01-01 08:00:00.000 - 1970-01-01 08:00:02.000]包含1条数据
+        // 001窗口[1970-01-01 08:00:02.000 - 1970-01-01 08:00:04.000]包含1条数据
+        // 003窗口[1970-01-01 08:00:02.000 - 1970-01-01 08:00:04.000]包含1条数据
+        // 004窗口[1970-01-01 08:00:04.000 - 1970-01-01 08:00:06.000]包含2条数据
+    }
+}
+
+```
+
+
+
+乱序流
+
+```java
+package com.sw.flinkwordcountdemo.watermarker;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.commons.lang3.time.DateFormatUtils;
+import org.apache.flink.api.common.eventtime.SerializableTimestampAssigner;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.streaming.api.datastream.DataStreamSource;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
+import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
+import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
+import org.apache.flink.util.Collector;
+
+import java.time.Duration;
+
+/**
+ * @author：suaxi
+ * @date：2026/11/29 15:27
+ */
+public class OutOfOrdernessWatermarkDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStreamSource<User> data = env.fromElements(
+                new User("1001", "孙笑川", "001", 1L),
+                new User("1002", "刘波", "001", 5L),
+                new User("2001", "药水哥", "003", 2L),
+                new User("3001", "乌萨奇", "004", 10L),
+                new User("3002", "小八", "004", 7L)
+        );
+
+        // 1. 定义 watermark 策略
+        WatermarkStrategy<User> userWatermarkStrategy = WatermarkStrategy
+                // maxOutOfOrderness 最大乱序程度
+                // 水位线时间戳 = 当前数据流中的最大时间戳 - 延迟时间
+                .<User>forBoundedOutOfOrderness(Duration.ofSeconds(3))
+                // 指定时间戳分配器
+                .withTimestampAssigner(new SerializableTimestampAssigner<User>() {
+                    @Override
+                    public long extractTimestamp(User element, long recordTimestamp) {
+                        return element.getTimestamp() * 1000L;
+                    }
+                });
+
+        // 2. 指定 watermark 策略
+        SingleOutputStreamOperator<User> userSingleOutputStreamOperator = data.assignTimestampsAndWatermarks(userWatermarkStrategy);
+
+        userSingleOutputStreamOperator.keyBy(User::getClassNo)
+                .window(TumblingEventTimeWindows.of(Time.seconds(2)))
+                .process(new ProcessWindowFunction<User, Object, String, TimeWindow>() {
+                    @Override
+                    public void process(String s, ProcessWindowFunction<User, Object, String, TimeWindow>.Context context, Iterable<User> elements, Collector<Object> out) throws Exception {
+                        long count = elements.spliterator().estimateSize();
+                        String start = DateFormatUtils.format(context.window().getStart(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        String end = DateFormatUtils.format(context.window().getEnd(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        out.collect(String.format("%s窗口[%s - %s]包含%d条数据", s, start, end, count));
+                    }
+                })
+                .print();
+
+        // 001窗口[1970-01-01 08:00:00.000 - 1970-01-01 08:00:02.000]包含1条数据
+        // 003窗口[1970-01-01 08:00:02.000 - 1970-01-01 08:00:04.000]包含1条数据
+        // 001窗口[1970-01-01 08:00:04.000 - 1970-01-01 08:00:06.000]包含1条数据
+        // 004窗口[1970-01-01 08:00:06.000 - 1970-01-01 08:00:08.000]包含1条数据
+        // 004窗口[1970-01-01 08:00:10.000 - 1970-01-01 08:00:12.000]包含1条数据
+        env.execute();
+    }
+}
+
+```
+
+
+
+##### 3.4 自定义水位线生成器
+
+（1）周期性水位线生成器（Periodic Generator）
+
+根据 `onEnvent()` 方法判断输入数据源（事件）中的最大时间戳，在 `onPeriodicEmit()` 方法中设置（触发）水位线
+
+```java
+package com.sw.flinkwordcountdemo.watermarker;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.commons.lang3.time.DateFormatUtils;
+import org.apache.flink.api.common.eventtime.*;
+import org.apache.flink.shaded.jackson2.org.yaml.snakeyaml.events.Event;
+import org.apache.flink.streaming.api.datastream.DataStreamSource;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
+import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
+import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
+import org.apache.flink.util.Collector;
+
+import java.time.Duration;
+
+/**
+ * @author：suaxi
+ * @date：2026/11/29 22:48
+ */
+public class CustomizePeriodicWatermarkDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStreamSource<User> data = env.fromElements(
+                new User("1001", "孙笑川", "001", 1L),
+                new User("1002", "刘波", "001", 5L),
+                new User("2001", "药水哥", "003", 2L),
+                new User("3001", "乌萨奇", "004", 10L),
+                new User("3002", "小八", "004", 7L)
+        );
+
+        // 1. 定义 watermark 策略
+        WatermarkStrategy<User> userWatermarkStrategy = WatermarkStrategy
+                // 自定义周期性水位线生成器
+                .<User>forGenerator((ctx) -> new MyPeriodicWatermark(2000L))
+                // 指定时间戳分配器
+                .withTimestampAssigner(new SerializableTimestampAssigner<User>() {
+                    @Override
+                    public long extractTimestamp(User element, long recordTimestamp) {
+                        return element.getTimestamp() * 1000L;
+                    }
+                });
+
+        // 2. 指定 watermark 策略
+        SingleOutputStreamOperator<User> userSingleOutputStreamOperator = data.assignTimestampsAndWatermarks(userWatermarkStrategy);
+
+        userSingleOutputStreamOperator.keyBy(User::getClassNo)
+                .window(TumblingEventTimeWindows.of(Time.seconds(2)))
+                .process(new ProcessWindowFunction<User, Object, String, TimeWindow>() {
+                    @Override
+                    public void process(String s, ProcessWindowFunction<User, Object, String, TimeWindow>.Context context, Iterable<User> elements, Collector<Object> out) throws Exception {
+                        long count = elements.spliterator().estimateSize();
+                        String start = DateFormatUtils.format(context.window().getStart(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        String end = DateFormatUtils.format(context.window().getEnd(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        out.collect(String.format("%s窗口[%s - %s]包含%d条数据", s, start, end, count));
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807
+        // 调用onPeriodicEmit，watermark = 9223372036854771806
+        // 001窗口[1970-01-01 08:00:00.000 - 1970-01-01 08:00:02.000]包含1条数据
+        // 003窗口[1970-01-01 08:00:02.000 - 1970-01-01 08:00:04.000]包含1条数据
+        // 001窗口[1970-01-01 08:00:04.000 - 1970-01-01 08:00:06.000]包含1条数据
+        // 004窗口[1970-01-01 08:00:06.000 - 1970-01-01 08:00:08.000]包含1条数据
+        // 004窗口[1970-01-01 08:00:10.000 - 1970-01-01 08:00:12.000]包含1条数据
+    }
+
+    public static class MyPeriodicWatermark implements WatermarkGenerator<User> {
+
+        private Long delayTimestamp;
+        private Long maxTimestamp;
+
+        public MyPeriodicWatermark(Long delayTimestamp) {
+            this.delayTimestamp = delayTimestamp;
+            this.maxTimestamp = Long.MIN_VALUE - delayTimestamp - 1;
+        }
+
+        @Override
+        public void onEvent(User event, long eventTimestamp, WatermarkOutput output) {
+            maxTimestamp = Math.max(eventTimestamp, maxTimestamp);
+            System.out.println("调用onEvent方法，当前最大时间戳为：" + maxTimestamp);
+        }
+
+        @Override
+        public void onPeriodicEmit(WatermarkOutput output) {
+            output.emitWatermark(new Watermark(maxTimestamp - delayTimestamp - 1));
+            System.out.println("调用onPeriodicEmit，watermark = " + (maxTimestamp - delayTimestamp - 1));
+        }
+    }
+}
+
+```
+
+
+
+（2）断点式水位线生成器（Punctuated Genrator）
+
+该方式会不停地检测 `onEvent()` 事件，当发现带有水位线信息的事件时，就设置（触发）水位线
+
+```java
+package com.sw.flinkwordcountdemo.watermarker;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.commons.lang3.time.DateFormatUtils;
+import org.apache.flink.api.common.eventtime.*;
+import org.apache.flink.streaming.api.datastream.DataStreamSource;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
+import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
+import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
+import org.apache.flink.util.Collector;
+
+/**
+ * @author：suaxi
+ * @date：2026/11/29 23:00
+ */
+public class CustomizePunctuatedWatermarkDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStreamSource<User> data = env.fromElements(
+                new User("1001", "孙笑川", "001", 1L),
+                new User("1002", "刘波", "001", 5L),
+                new User("2001", "药水哥", "003", 2L),
+                new User("3001", "乌萨奇", "004", 10L),
+                new User("3002", "小八", "004", 7L)
+        );
+
+        // 1. 定义 watermark 策略
+        WatermarkStrategy<User> userWatermarkStrategy = WatermarkStrategy
+                // 自定义断点式水位线生成器
+                .<User>forGenerator((ctx) -> new MyPeriodicWatermark(2000L))
+                // 指定时间戳分配器
+                .withTimestampAssigner(new SerializableTimestampAssigner<User>() {
+                    @Override
+                    public long extractTimestamp(User element, long recordTimestamp) {
+                        return element.getTimestamp() * 1000L;
+                    }
+                });
+
+        // 2. 指定 watermark 策略
+        SingleOutputStreamOperator<User> userSingleOutputStreamOperator = data.assignTimestampsAndWatermarks(userWatermarkStrategy);
+
+        userSingleOutputStreamOperator.keyBy(User::getClassNo)
+                .window(TumblingEventTimeWindows.of(Time.seconds(2)))
+                .process(new ProcessWindowFunction<User, Object, String, TimeWindow>() {
+                    @Override
+                    public void process(String s, ProcessWindowFunction<User, Object, String, TimeWindow>.Context context, Iterable<User> elements, Collector<Object> out) throws Exception {
+                        long count = elements.spliterator().estimateSize();
+                        String start = DateFormatUtils.format(context.window().getStart(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        String end = DateFormatUtils.format(context.window().getEnd(), "yyyy-MM-dd HH:mm:ss.SSS");
+                        out.collect(String.format("%s窗口[%s - %s]包含%d条数据", s, start, end, count));
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807watermark = 9223372036854771806
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807watermark = 9223372036854771806
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807watermark = 9223372036854771806
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807watermark = 9223372036854771806
+        // 调用onEvent方法，当前最大时间戳为：9223372036854773807watermark = 9223372036854771806
+        // 001窗口[1970-01-01 08:00:00.000 - 1970-01-01 08:00:02.000]包含1条数据
+    }
+
+    public static class MyPeriodicWatermark implements WatermarkGenerator<User> {
+
+        private Long delayTimestamp;
+        private Long maxTimestamp;
+
+        public MyPeriodicWatermark(Long delayTimestamp) {
+            this.delayTimestamp = delayTimestamp;
+            this.maxTimestamp = Long.MIN_VALUE - delayTimestamp - 1;
+        }
+
+        @Override
+        public void onEvent(User event, long eventTimestamp, WatermarkOutput output) {
+            maxTimestamp = Math.max(eventTimestamp, maxTimestamp);
+            output.emitWatermark(new Watermark(maxTimestamp - delayTimestamp - 1));
+            System.out.println("调用onEvent方法，当前最大时间戳为：" + maxTimestamp + "watermark = " + (maxTimestamp - delayTimestamp - 1));
+        }
+
+        @Override
+        public void onPeriodicEmit(WatermarkOutput output) {
+        }
+    }
+}
+
+```
+
+
+
+（3）在数据源中设置
+
+```java
+env
+    .fromSource(data, WatermarkStrategy.forBoundedOutOfOrderness(Duration.ofSeconds(3)), "data-generator")
+    .print();
+```
+
+注：在数据源中设置了之后，就不能再使用 `assignTimestampsAndWatermarks()` 再次设置了，只能二选一

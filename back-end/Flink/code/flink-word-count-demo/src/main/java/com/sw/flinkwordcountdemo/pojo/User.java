@@ -13,6 +13,7 @@ public class User implements Serializable {
     public String username;
     public String classNo;
     public Integer money;
+    public Long timestamp;
 
     public User() {
     }
@@ -28,6 +29,13 @@ public class User implements Serializable {
         this.username = username;
         this.classNo = classNo;
         this.money = money;
+    }
+
+    public User(String id, String username, String classNo, Long timestamp) {
+        this.id = id;
+        this.username = username;
+        this.classNo = classNo;
+        this.timestamp = timestamp;
     }
 
     public String getId() {
@@ -62,6 +70,14 @@ public class User implements Serializable {
         this.money = money;
     }
 
+    public Long getTimestamp() {
+        return timestamp;
+    }
+
+    public void setTimestamp(Long timestamp) {
+        this.timestamp = timestamp;
+    }
+
     @Override
     public String toString() {
         return "User{" +
@@ -69,6 +85,7 @@ public class User implements Serializable {
                 ", username='" + username + '\'' +
                 ", classNo='" + classNo + '\'' +
                 ", money=" + money +
+                ", timestamp=" + timestamp +
                 '}';
     }
 
@@ -76,11 +93,11 @@ public class User implements Serializable {
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) return false;
         User user = (User) o;
-        return Objects.equals(id, user.id) && Objects.equals(username, user.username) && Objects.equals(classNo, user.classNo) && Objects.equals(money, user.money);
+        return Objects.equals(id, user.id) && Objects.equals(username, user.username) && Objects.equals(classNo, user.classNo) && Objects.equals(money, user.money) && Objects.equals(timestamp, user.timestamp);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, username, classNo, money);
+        return Objects.hash(id, username, classNo, money, timestamp);
     }
 }
