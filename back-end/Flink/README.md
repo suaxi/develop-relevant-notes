@@ -3198,3 +3198,45 @@ public class KeyedProcessFunctionDemo {
 
 ```
 
+
+
+#### 3. 窗口处理函数
+
+对于复杂的、需要窗口信息和额外状态的业务场景，可以使用窗口/全窗口函数（将数据全部收集到窗口内，再根据窗口出发时间进行统一计算处理）
+
+以 ProcessWindowFunction 源码为例：
+
+```java
+public abstract class ProcessWindowFunction<IN, OUT, KEY, W extends Window>
+        extends AbstractRichFunction {
+
+    private static final long serialVersionUID = 1L;
+
+    // process 处理方法
+    public abstract void process(
+            KEY key, Context context, Iterable<IN> elements, Collector<OUT> out) throws Exception;
+
+    // 窗口关闭时清除上下文中业务场景对应状态的数据
+    public void clear(Context context) throws Exception {}
+
+    public abstract class Context implements java.io.Serializable {
+        public abstract W window();
+
+        public abstract long currentProcessingTime();
+
+        public abstract long currentWatermark();
+
+        public abstract KeyedStateStore windowState();
+
+        public abstract KeyedStateStore globalState();
+
+        public abstract <X> void output(OutputTag<X> outputTag, X value);
+    }
+}
+```
+
+注：
+
+- 窗口处理函数按批处理数据，没有 TimeService 定时器的概念
+- 自定义窗口状态时，必须在 clear() 方法中显示清除，避免内存溢出
+- ProcessAllWindowFunction 函数处理全部数据，没有按 key 分组的前置操作 
