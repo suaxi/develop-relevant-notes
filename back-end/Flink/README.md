@@ -3302,3 +3302,187 @@ public class SideOutputDemo {
 
 ```
 
+
+
+### 七、状态管理
+
+#### 1. 概念
+
+在 Flink 中，算子任务可分为无状态、有状态两种，无状态算子任务根据输入数据直接转换输出结果（如：filter、map、flatMap），计算时不依赖其他数据，有状态算子任务除输入数据外，还需根据“状态”进行计算（如：聚合算子、窗口算子）
+
+
+
+#### 2. 状态的分类
+
+##### 2.1 托管状态和原始状态
+
+托管状态（Managed State）：由 Flink 统一管理（包括状态的存储、访问、故障恢复、重组等）
+
+原始状态（Raw State）：根据业务场景自定义（需开发者自行维护状态的生命周期、序列化、故障恢复等）
+
+
+
+##### 2.2 算子状态和按键分区状态
+
+算子状态（Operator State）：状态的作用范围在当前算子的任务实例内，即只对当前并行子任务实例有效
+
+按键分区状态（Keyed State）：根据输入流数据中的 key 进行状态的维护和访问
+
+每个并行子任务维护对应的状态，算子的子任务之间状态不共享
+
+
+
+#### 3. 按键分区状态
+
+以 key 为作用范围进行隔离，通过运行时上下文访问 Keyed State 之前必须先执行 keyBy 分区
+
+
+
+##### 3.1 值状态
+
+```java
+package com.sw.flinkwordcountdemo.state;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.flink.api.common.state.ValueState;
+import org.apache.flink.api.common.state.ValueStateDescriptor;
+import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
+import org.apache.flink.util.Collector;
+
+/**
+ * @author：suaxi
+ * @date：2026/12/15 23:06
+ */
+public class KeyedValueStateDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStream<User> data = env.socketTextStream("192.168.123.160", 8088)
+                .map(line -> {
+                    String[] fields = line.split(",");
+                    return new User(fields[0], fields[1], fields[2], Integer.valueOf(fields[3]));
+                });
+
+        data
+                .keyBy(User::getClassNo)
+                .process(new KeyedProcessFunction<String, User, String>() {
+
+                    // 1. 定义状态
+                    ValueState<Integer> state;
+
+                    @Override
+                    public void open(Configuration parameters) throws Exception {
+                        super.open(parameters);
+
+                        // 定义状态描述器
+                        ValueStateDescriptor<Integer> stateDescriptor = new ValueStateDescriptor<>("value-state", Types.INT);
+
+                        // 2. 初始化状态
+                        state = this.getRuntimeContext().getState(stateDescriptor);
+                    }
+
+                    @Override
+                    public void processElement(User value, KeyedProcessFunction<String, User, String>.Context ctx, Collector<String> out) throws Exception {
+                        // 3. 获取状态
+                        Integer val = state.value();
+                        if (val == null) {
+                            val = 0;
+                        }
+
+                        val = val + value.getMoney();
+                        out.collect(String.format("%s交了%d元班费，%s班截至目前班费为%d元", value.getUsername(), value.getMoney(), ctx.getCurrentKey(), val));
+
+                        // 4. 更新状态
+                        state.update(val);
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 孙笑川交了20元班费，1001班截至目前班费为20元
+        // 刘波交了6元班费，1001班截至目前班费为26元
+        // 药水哥交了3元班费，1002班截至目前班费为3元
+    }
+}
+
+```
+
+
+
+##### 3.2 列表状态
+
+```java
+package com.sw.flinkwordcountdemo.state;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
+import org.apache.flink.util.Collector;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+
+/**
+ * @author：suaxi
+ * @date：2026/12/15 23:20
+ */
+public class KeyedListStateDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStream<User> data = env.socketTextStream("192.168.123.160", 8088)
+                .map(line -> {
+                    String[] fields = line.split(",");
+                    return new User(fields[0], fields[1], fields[2], Integer.valueOf(fields[3]));
+                });
+
+        data
+                .keyBy(User::getClassNo)
+                .process(new KeyedProcessFunction<String, User, String>() {
+
+                    // 1. 定义状态
+                    ListState<User> state;
+
+                    @Override
+                    public void open(Configuration parameters) throws Exception {
+                        super.open(parameters);
+
+                        // 定义状态描述器
+                        ListStateDescriptor<User> stateDescriptor = new ListStateDescriptor<>("list-state", User.class);
+
+                        // 2. 初始化状态
+                        state = this.getRuntimeContext().getListState(stateDescriptor);
+                    }
+
+                    @Override
+                    public void processElement(User value, KeyedProcessFunction<String, User, String>.Context ctx, Collector<String> out) throws Exception {
+                        // 3. 更新状态
+                        state.add(value);
+
+                        List<User> userList = new ArrayList<>();
+                        Iterable<User> userIterable = state.get();
+                        userIterable.forEach(userList::add);
+
+                        out.collect(String.format("%s走进%s班教室，现在教室里的学生共有：%s %d人", value.getUsername(), ctx.getCurrentKey(), userList.stream().map(User::getUsername).collect(Collectors.joining("，")), userList.size()));
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 孙笑川走进1001班教室，现在教室里的学生共有：孙笑川 1人
+        // 刘波走进1001班教室，现在教室里的学生共有：孙笑川，刘波 2人
+        // 药水哥走进1002班教室，现在教室里的学生共有：药水哥 1人
+    }
+}
+
+```
+
