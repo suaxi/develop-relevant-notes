@@ -38,6 +38,14 @@ public class User implements Serializable {
         this.timestamp = timestamp;
     }
 
+    public User(String id, String username, String classNo, Integer money, Long timestamp) {
+        this.id = id;
+        this.username = username;
+        this.classNo = classNo;
+        this.money = money;
+        this.timestamp = timestamp;
+    }
+
     public String getId() {
         return id;
     }

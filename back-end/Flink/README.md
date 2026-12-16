@@ -3486,3 +3486,297 @@ public class KeyedListStateDemo {
 
 ```
 
+
+
+##### 3.3 Map 状态
+
+```java
+package com.sw.flinkwordcountdemo.state;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.state.MapState;
+import org.apache.flink.api.common.state.MapStateDescriptor;
+import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
+import org.apache.flink.util.Collector;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+
+/**
+ * @author：suaxi
+ * @date：2026/12/16 21:47
+ */
+public class KeyedMapStateDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStream<User> data = env.socketTextStream("192.168.123.160", 8088)
+                .map(line -> {
+                    String[] fields = line.split(",");
+                    return new User(fields[0], fields[1], fields[2], Long.valueOf(fields[3]));
+                })
+                .assignTimestampsAndWatermarks(
+                        WatermarkStrategy
+                                .<User>forBoundedOutOfOrderness(Duration.ofSeconds(3))
+                                .withTimestampAssigner((element, timestamp) -> element.getTimestamp() * 1000L)
+                );
+
+        data
+                .keyBy(User::getClassNo)
+                .process(new KeyedProcessFunction<String, User, String>() {
+
+                    // 1. 定义状态
+                    MapState<String, List<User>> state;
+
+                    @Override
+                    public void open(Configuration parameters) throws Exception {
+                        super.open(parameters);
+
+                        // 定义状态描述器
+                        MapStateDescriptor<String, List<User>> stateDescriptor = new MapStateDescriptor<>("map-state", Types.STRING, Types.LIST(Types.POJO(User.class)));
+
+                        // 2. 初始化状态
+                        state = this.getRuntimeContext().getMapState(stateDescriptor);
+                    }
+
+                    @Override
+                    public void processElement(User value, KeyedProcessFunction<String, User, String>.Context ctx, Collector<String> out) throws Exception {
+                        String currentKey = ctx.getCurrentKey();
+                        // 3. 获取状态
+                        List<User> userList = state.get(currentKey);
+                        if (userList == null || userList.isEmpty()) {
+                            userList = new ArrayList<>();
+                        }
+                        userList.add(value);
+
+                        out.collect(String.format("%s班已到校的学生有：%s %d人", currentKey, userList.stream().map(User::getUsername).collect(Collectors.joining("，")), userList.size()));
+
+                        // 4. 更新状态
+                        state.put(currentKey, userList);
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 1001班已到校的学生有：孙笑川 1人
+        // 100班已到校的学生有：刘波 1人
+        // 1001班已到校的学生有：孙笑川，药水哥 2人
+    }
+}
+
+```
+
+
+
+##### 3.4 归约状态
+
+```java
+package com.sw.flinkwordcountdemo.state;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.state.ReducingState;
+import org.apache.flink.api.common.state.ReducingStateDescriptor;
+import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
+import org.apache.flink.util.Collector;
+
+import java.time.Duration;
+
+/**
+ * @author：suaxi
+ * @date：2026/12/16 22:23
+ */
+public class KeyedReducingStateDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStream<User> data = env.socketTextStream("192.168.123.160", 8088)
+                .map(line -> {
+                    String[] fields = line.split(",");
+                    return new User(fields[0], fields[1], fields[2], Integer.valueOf(fields[3]), Long.valueOf(fields[4]));
+                })
+                .assignTimestampsAndWatermarks(
+                        WatermarkStrategy
+                                .<User>forBoundedOutOfOrderness(Duration.ofSeconds(3))
+                                .withTimestampAssigner((element, timestamp) -> element.getTimestamp() * 1000L)
+                );
+
+        data
+                .keyBy(User::getClassNo)
+                .process(new KeyedProcessFunction<String, User, String>() {
+
+                    // 1. 定义状态
+                    ReducingState<Integer> state;
+
+                    @Override
+                    public void open(Configuration parameters) throws Exception {
+                        super.open(parameters);
+
+                        // 定义状态描述器
+                        ReducingStateDescriptor<Integer> stateDescriptor = new ReducingStateDescriptor<>("reducing-state", Integer::sum, Types.INT);
+
+                        // 2. 初始化状态
+                        state = this.getRuntimeContext().getReducingState(stateDescriptor);
+                    }
+
+                    @Override
+                    public void processElement(User value, KeyedProcessFunction<String, User, String>.Context ctx, Collector<String> out) throws Exception {
+                        Integer totalMoney = state.get() == null ? 0 : state.get();
+                        Integer money = value.getMoney();
+                        out.collect(String.format("%s班收了%d元班费", ctx.getCurrentKey(), totalMoney + value.getMoney()));
+
+                        // 4. 更新状态
+                        state.add(money);
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 1001班收了20元班费
+        // 1001班收了23元班费
+        // 1002班收了8元班费
+    }
+}
+
+```
+
+
+
+##### 3.5 聚合状态
+
+```java
+package com.sw.flinkwordcountdemo.state;
+
+import com.sw.flinkwordcountdemo.pojo.User;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.functions.AggregateFunction;
+import org.apache.flink.api.common.state.AggregatingState;
+import org.apache.flink.api.common.state.AggregatingStateDescriptor;
+import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
+import org.apache.flink.util.Collector;
+
+import java.time.Duration;
+
+/**
+ * @author：suaxi
+ * @date：2026/12/16 22:34
+ */
+public class KeyedAggregatingStateDemo {
+    public static void main(String[] args) throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        DataStream<User> data = env.socketTextStream("192.168.123.160", 8088)
+                .map(line -> {
+                    String[] fields = line.split(",");
+                    return new User(fields[0], fields[1], fields[2], Integer.valueOf(fields[3]), Long.valueOf(fields[4]));
+                })
+                .assignTimestampsAndWatermarks(
+                        WatermarkStrategy
+                                .<User>forBoundedOutOfOrderness(Duration.ofSeconds(3))
+                                .withTimestampAssigner((element, timestamp) -> element.getTimestamp() * 1000L)
+                );
+
+        data
+                .keyBy(User::getClassNo)
+                .process(new KeyedProcessFunction<String, User, String>() {
+
+                    // 1. 定义状态
+                    AggregatingState<Integer, Integer> state;
+
+                    @Override
+                    public void open(Configuration parameters) throws Exception {
+                        super.open(parameters);
+
+                        // 定义状态描述器
+                        AggregatingStateDescriptor<Integer, Integer, Integer> stateDescriptor = new AggregatingStateDescriptor<>(
+                                "aggregating-state",
+                                new AggregateFunction<Integer, Integer, Integer>() {
+                                    @Override
+                                    public Integer createAccumulator() {
+                                        return 0;
+                                    }
+
+                                    @Override
+                                    public Integer add(Integer value, Integer accumulator) {
+                                        return value + accumulator;
+                                    }
+
+                                    @Override
+                                    public Integer getResult(Integer accumulator) {
+                                        return accumulator;
+                                    }
+
+                                    @Override
+                                    public Integer merge(Integer a, Integer b) {
+                                        return 0;
+                                    }
+                                },
+                                Types.INT);
+
+                        // 2. 初始化状态
+                        state = this.getRuntimeContext().getAggregatingState(stateDescriptor);
+                    }
+
+                    @Override
+                    public void processElement(User value, KeyedProcessFunction<String, User, String>.Context ctx, Collector<String> out) throws Exception {
+                        out.collect(String.format("%s班收了%d元班费", ctx.getCurrentKey(), state.get()));
+
+                        // 4. 更新状态
+                        state.add(value.getMoney());
+                    }
+                })
+                .print();
+        env.execute();
+
+        // 1001班收了5元班费
+        // 1001班收了8元班费
+        // 1002班收了8元班费
+        // 1001班收了10元班费
+        // 1002班收了9元班费
+    }
+}
+
+```
+
+
+
+##### 3.6 状态 TTL
+
+在不方便直接使用 `clear()` 清除方法的业务场景下，可以给状态设置一个 TTL（time-to-live），当状态在内存中的时间超过指定 TTL 时，底层自动执行清除，当状态创建时，失效时间 = 当前时间 + TTL，再配合对状态访问、修改的策略更新失效时间
+
+```java
+// 1. 创建 TTL 配置
+StateTtlConfig ttlConfig = StateTtlConfig
+    // 设置 TTL
+    .newBuilder(Time.seconds(10))
+    // 设置更新策略
+    // OnCreateAndWrite 创建和写入时更新（续期TTL）
+    // OnReadAndWrite 读取和写入时更新（续期TTL）
+    .setUpdateType(StateTtlConfig.UpdateType.OnCreateAndWrite)
+    // 设置过期状态可见性
+    // 状态过期后不一定会马上执行清理，默认值为从不返回过期状态
+    .setStateVisibility(StateTtlConfig.StateVisibility.NeverReturnExpired)
+    .build();
+
+ValueStateDescriptor<String> stateDescriptor = new ValueStateDescriptor<>("value-state", String.class);
+
+// 2. 通过状态描述器启用 TTL
+stateDescriptor.enableTimeToLive(ttlConfig);
+
+```
+
