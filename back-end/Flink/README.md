@@ -3985,3 +3985,78 @@ public class OperatorBroadcastStateDemo {
 
 ```
 
+
+
+#### 5 状态后端
+
+在 Flink 中，状态的存储、访问、维护由一个可插拔的组件决定，即状态后端（State Backends），它主要负责本地状态的存储方式和位置
+
+
+
+##### 5.1 分类
+
+（1）哈希表状态后端（HashMapStateBackend）
+
+将状态放在内存中（保存在 TaskManager 的 jvm 堆上）
+
+
+
+（2）内嵌 RocksDB 状态后端（EmbeddedRocksDBStateBackend）
+
+RocksDB 持久化存储 key-value 键值对数据，会默认将状态存储在 TaskManager 所在节点，它按异步快照执行，不会因保存检查点而阻塞数据的处理，同时提供增量保存检查点的机制
+
+
+
+##### 5.2 状态后端的配置
+
+（1）默认配置
+
+flink-conf.yaml
+
+```yaml
+#
+# Supported backends are 'hashmap', 'rocksdb', or the
+# <class-name-of-factory>.
+#
+# state.backend.type: hashmap
+
+# Directory for checkpoints filesystem, when using any of the default bundled
+# state backends.
+#
+# state.checkpoints.dir: hdfs://namenode-host:port/flink-checkpoints
+
+# Default target directory for savepoints, optional.
+#
+# state.savepoints.dir: hdfs://namenode-host:port/flink-savepoints
+
+# Flag to enable/disable incremental checkpoints for backends that
+# support incremental checkpoints (like the RocksDB state backend).
+#
+# state.backend.incremental: false
+```
+
+
+
+（2）为每个作业单独配置
+
+```java
+StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+// hashmap
+// env.setStateBackend(new HashMapStateBackend());
+
+// rocksDB
+env.setStateBackend(new EmbeddedRocksDBStateBackend());
+```
+
+注：除了代码方式，还可以通过提交参数来配置；
+
+通过代码配置使用 rocksDB 方式时，需要添加对应的依赖，命令行方式不需要，FLink 发行版中已包含
+
+```xml
+<dependency>
+    <groupId>org.apache.flink</groupId>
+    <artifactId>flink-statebackend-rocksdb</artifactId>
+    <version>${flink.version}</version>
+</dependency>
+```
+
